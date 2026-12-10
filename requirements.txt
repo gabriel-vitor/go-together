@@ -1,6 +1,11 @@
-# Dependências do Problema 2 (uso permitido pelo enunciado: frameworks para
-# a API REST). A coordenação distribuída (2PC, exclusão mútua, recuperação)
-# é implementação própria — ver pacote consorcio/.
+# Dependências com uso permitido pelos enunciados:
+# - Problema 2: frameworks para a API REST (fastapi/uvicorn/requests).
+#   A coordenação distribuída (2PC, exclusão mútua, recuperação) é
+#   implementação própria — ver pacote consorcio/.
+# - Problema 3: bibliotecas criptográficas (cryptography, para as assinaturas
+#   Ed25519 do ledger). A blockchain em si (blocos, consenso, validação,
+#   moeda, reputação) é implementação própria — ver pacote ledger/.
 fastapi>=0.110
 uvicorn>=0.29
 requests>=2.31
+cryptography>=42

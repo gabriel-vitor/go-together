@@ -1,18 +1,20 @@
 import { useState } from "react";
 
 import Auditor from "./auditor/Auditor.jsx";
+import LogDidatico from "./log/LogDidatico.jsx";
 import Acesso from "./sistema/Acesso.jsx";
 import Motorista from "./sistema/Motorista.jsx";
 import Passageiro from "./sistema/Passageiro.jsx";
 import { corDaEmpresa, ProvedorToast } from "./ux.jsx";
 
-const ABAS = ["Passageiro", "Motorista", "Auditor"];
+const ABAS = ["Passageiro", "Motorista", "Auditor", "Log"];
+const ABAS_SEM_LOGIN = new Set(["Auditor", "Log"]);
 
 export default function App() {
   const [aba, setAba] = useState("Passageiro");
   const [sessao, setSessao] = useState(null);
 
-  const precisaLogin = aba !== "Auditor" && !sessao;
+  const precisaLogin = !ABAS_SEM_LOGIN.has(aba) && !sessao;
   return (
     <ProvedorToast>
       <main>
@@ -45,6 +47,7 @@ export default function App() {
           )}
         </header>
         {aba === "Auditor" && <Auditor />}
+        {aba === "Log" && <LogDidatico />}
         {precisaLogin && <Acesso aoEntrar={setSessao} />}
         {sessao && aba === "Passageiro" && (
           <Passageiro key={sessao.token} sessao={sessao} />

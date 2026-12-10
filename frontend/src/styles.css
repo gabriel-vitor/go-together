@@ -244,6 +244,19 @@ tbody tr:hover { background: rgba(78,161,255,.04); }
 .vazio { color: var(--fraco); text-align: center; padding: 26px 10px; border: 1.5px dashed var(--borda);
   border-radius: var(--raio); margin: 10px 0; }
 
+/* ---------------- log didático ---------------- */
+.eventos { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.evento {
+  background: var(--painel); border: 1px solid var(--borda); border-left-width: 4px;
+  border-radius: 10px; padding: 10px 14px; animation: subir .2s ease-out;
+}
+.evento.ok { border-left-color: var(--ok); }
+.evento.info { border-left-color: var(--destaque); }
+.evento.alerta { border-left-color: var(--alerta); }
+.evento.ruim { border-left-color: var(--ruim); }
+.cabecalho-evento { display: flex; gap: 10px; align-items: baseline; margin-bottom: 2px; }
+.hora-evento { font-family: Consolas, monospace; font-size: 12px; color: var(--fraco); flex: none; }
+
 .girando { display: inline-block; width: 15px; height: 15px; border: 2px solid rgba(255,255,255,.25);
   border-top-color: currentColor; border-radius: 50%; animation: girar .7s linear infinite; vertical-align: -2px; }
 @keyframes girar { to { transform: rotate(360deg); } }

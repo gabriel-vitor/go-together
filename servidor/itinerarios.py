@@ -67,6 +67,7 @@ def buscar(caronas: list[dict], origem: str, destino: str) -> list[dict]:
                 etapa = {
                     "carona_id": carona["id"],
                     "motorista": carona["motorista"],
+                    "motorista_endereco": carona.get("motorista_endereco"),
                     "origem": carona["rota"][i],
                     "destino": carona["rota"][j],
                     "data": carona["data"],

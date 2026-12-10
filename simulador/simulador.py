@@ -1,5 +1,5 @@
 """
-Simulador de passageiros do consórcio VAIJUNTO (Problema 2).
+Simulador de passageiros do consórcio VAIJUNTO (Problemas 2 e 3).
 
 Gera, de forma autônoma e sem interface gráfica, um grande volume de buscas
 e reservas SIMULTÂNEAS a partir dos servidores de TODAS as empresas, para
@@ -8,12 +8,15 @@ avaliar o comportamento do sistema sob carga.
 Funcionamento:
   1. semeia motoristas e caronas aleatórias em cada empresa (rotas sorteadas
      de um conjunto de cidades compartilhado — é o que cria itinerários que
-     cruzam empresas);
+     cruzam empresas); cada usuário simulado ganha uma CARTEIRA em memória;
   2. dispara N passageiros por empresa, cada um em um thread com sua própria
-     conexão TCP, repetindo o ciclo buscar -> reservar -> (às vezes) cancelar
-     durante o tempo configurado;
-  3. imprime as métricas: vazão, sucessos, conflitos (assento esgotado — um
-     resultado ESPERADO sob disputa, não um erro) e latências.
+     conexão TCP, repetindo o ciclo buscar -> reservar (com o compromisso de
+     pagamento assinado) -> às vezes concluir (liberação) ou cancelar;
+  3. imprime as métricas: vazão, sucessos, conflitos (assento esgotado ou
+     saldo insuficiente — desfechos ESPERADOS sob disputa) e latências.
+
+Com o ledger desativado no servidor (sem VAIJUNTO_NO_LEDGER), o simulador
+cai automaticamente no modo do Problema 2 (reserva sem pagamento).
 
 Uso:
   python -m simulador.simulador --tcp host1:5000 host2:5001 host3:5002 \
@@ -27,7 +30,10 @@ import threading
 import time
 import uuid
 
+from cliente import carteira as modulo_carteira
 from cliente.comum import Conexao, ErroServidor
+from comum.tempo import epoch_viagem
+from ledger import chaves
 
 CIDADES = ["Salvador", "Feira de Santana", "Itaberaba", "Vitoria da Conquista",
            "Jequie", "Ilheus", "Montes Claros"]
@@ -52,21 +58,32 @@ class Metricas:
                 getattr(self, lista).append(latencia)
 
 
-def conectar_logado(endereco: tuple[str, int], usuario: str) -> Conexao:
+def conectar_logado(endereco: tuple[str, int], usuario: str):
+    """Conecta, registra (com uma carteira gerada em memória) e entra.
+    Devolve (conexao, carteira, ledger_ativo)."""
     conexao = Conexao(*endereco)
+    privada, endereco_carteira = chaves.gerar_par()
+    carteira = {"usuario": usuario, "privada": privada,
+                "endereco": endereco_carteira}
     try:
-        conexao.pedir("registrar", usuario=usuario, senha="simulador")
+        conexao.pedir("registrar", usuario=usuario, senha="simulador",
+                      endereco=endereco_carteira)
     except ErroServidor:
-        pass
+        pass  # usuário de rodada anterior: a carteira antiga prevalece
     conexao.pedir("login", usuario=usuario, senha="simulador")
-    return conexao
+    try:
+        conexao.pedir("ledger_conta")
+        ledger_ativo = True
+    except ErroServidor:
+        ledger_ativo = False  # modo Problema 2 (sem pagamento)
+    return conexao, carteira, ledger_ativo
 
 
 def semear_caronas(enderecos, rodada, caronas_por_empresa, rng):
     """Publica caronas aleatórias em cada empresa (motoristas próprios)."""
     total = 0
     for indice, endereco in enumerate(enderecos):
-        conexao = conectar_logado(endereco, f"sim-mot-{rodada}-{indice}")
+        conexao, _, _ = conectar_logado(endereco, f"sim-mot-{rodada}-{indice}")
         for _ in range(caronas_por_empresa):
             inicio = rng.randrange(0, len(CIDADES) - 1)
             fim = rng.randrange(inicio + 1, min(inicio + 4, len(CIDADES)))
@@ -83,13 +100,22 @@ def semear_caronas(enderecos, rodada, caronas_por_empresa, rng):
     return total
 
 
+def _tx_ledger(conexao, carteira, tipo, dados):
+    """Versão sem espera do envio de transação: o simulador não bloqueia
+    aguardando bloco (a consistência é verificada pelos testes, não aqui)."""
+    conta = conexao.pedir("ledger_conta")
+    tx = modulo_carteira.montar_tx(carteira, tipo, dados,
+                                   conta["nonce_proximo"])
+    return conexao.pedir("ledger_tx", tx=tx)
+
+
 def passageiro(endereco, usuario, fim, metricas, rng):
     try:
-        conexao = conectar_logado(endereco, usuario)
+        conexao, carteira, ledger_ativo = conectar_logado(endereco, usuario)
     except OSError:
         metricas.registrar("erros")
         return
-    minhas: list[str] = []
+    minhas: list[dict] = []
     while time.time() < fim:
         try:
             origem, destino = rng.sample(CIDADES, 2)
@@ -103,20 +129,51 @@ def passageiro(endereco, usuario, fim, metricas, rng):
                 alvo = rng.choice(itinerarios)
                 etapas = [{"carona_id": e["carona_id"], "origem": e["origem"],
                            "destino": e["destino"]} for e in alvo["etapas"]]
+                extras = {}
+                if ledger_ativo:
+                    if any(not e.get("motorista_endereco") for e in alvo["etapas"]):
+                        continue  # motorista sem carteira (dado antigo)
+                    conta = conexao.pedir("ledger_conta")
+                    itinerario_id = f"itin-{uuid.uuid4().hex[:12]}"
+                    trechos = [{"carona": e["carona_id"],
+                                "motorista": e["motorista_endereco"],
+                                "valor": modulo_carteira.centavos(e["preco"])}
+                               for e in alvo["etapas"]]
+                    extras = {"itinerario": itinerario_id,
+                              "compromisso": modulo_carteira.montar_tx(
+                                  carteira, "compromisso",
+                                  {"itinerario": itinerario_id,
+                                   "data_viagem": epoch_viagem(
+                                       alvo["etapas"][0]["data"],
+                                       alvo["etapas"][0]["hora"]),
+                                   "trechos": trechos},
+                                  conta["nonce_proximo"])}
                 inicio = time.perf_counter()
                 try:
-                    reserva = conexao.pedir("reservar", etapas=etapas)
+                    reserva = conexao.pedir("reservar", etapas=etapas, **extras)
                     metricas.registrar("reservas_ok",
                                        time.perf_counter() - inicio, "lat_reserva")
-                    minhas.append(reserva["id"])
+                    minhas.append({"id": reserva["id"],
+                                   "itinerario": reserva.get("itinerario")})
                 except ErroServidor:
-                    # Assento esgotado / empresa indisponível: perder a
-                    # disputa é um desfecho correto do sistema sob carga.
+                    # Assento esgotado, saldo insuficiente ou empresa fora do
+                    # ar: perder a disputa é desfecho correto sob carga.
                     metricas.registrar("conflitos",
                                        time.perf_counter() - inicio, "lat_reserva")
-            if minhas and rng.random() < 0.15:
+            if minhas and rng.random() < 0.25 and ledger_ativo:
+                viagem = minhas.pop()
+                try:  # conclui a viagem: libera o escrow aos motoristas
+                    _tx_ledger(conexao, carteira, "liberacao",
+                               {"itinerario": viagem["itinerario"]})
+                except ErroServidor:
+                    pass
+            elif minhas and rng.random() < 0.2:
+                viagem = minhas.pop()
                 try:
-                    conexao.pedir("cancelar_reserva", reserva_id=minhas.pop())
+                    if ledger_ativo and viagem.get("itinerario"):
+                        _tx_ledger(conexao, carteira, "cancelamento",
+                                   {"itinerario": viagem["itinerario"]})
+                    conexao.pedir("cancelar_reserva", reserva_id=viagem["id"])
                     metricas.registrar("cancelamentos")
                 except ErroServidor:
                     pass

@@ -147,15 +147,29 @@ class Estado:
     # ------------------------------------------------------------------
     # Usuários
     # ------------------------------------------------------------------
-    def registrar_usuario(self, nome, senha) -> None:
+    def registrar_usuario(self, nome, senha, endereco=None) -> None:
         nome = _exigir_texto(nome, "usuario", 40)
         if not isinstance(senha, str) or len(senha) < 4:
             raise ErroNegocio("a senha deve ter pelo menos 4 caracteres")
+        # Problema 3: o cliente gera o par de chaves LOCALMENTE e envia só o
+        # endereço (chave pública) — a privada nunca passa pelo servidor.
+        if endereco is not None:
+            if not (isinstance(endereco, str) and len(endereco) == 64
+                    and all(c in "0123456789abcdef" for c in endereco)):
+                raise ErroNegocio("endereço de carteira inválido")
         with self.trava_global:
             if nome in self.usuarios:
                 raise ErroNegocio(f"usuário '{nome}' já existe")
-            self.usuarios[nome] = {"senha": _hash_senha(senha), "criado_em": _agora()}
+            self.usuarios[nome] = {"senha": _hash_senha(senha),
+                                   "endereco": endereco,
+                                   "criado_em": _agora()}
         self._salvar()
+
+    def endereco_de(self, nome) -> str | None:
+        """Endereço (chave pública) do usuário no ledger, se ele tem carteira."""
+        with self.trava_global:
+            registro = self.usuarios.get(nome)
+        return registro.get("endereco") if registro else None
 
     def autenticar(self, nome, senha) -> str:
         nome = _exigir_texto(nome, "usuario", 40)
@@ -311,6 +325,14 @@ class Estado:
                     raise ErroNegocio(f"carona '{cid}' não encontrada")
                 caronas[cid] = carona
 
+        # Endereço de carteira de cada motorista envolvido: é o dado
+        # AUTORITATIVO que o coordenador confere contra o compromisso de
+        # pagamento assinado pelo passageiro (Problema 3).
+        with self.trava_global:
+            enderecos = {c["motorista"]:
+                         (self.usuarios.get(c["motorista"]) or {}).get("endereco")
+                         for c in caronas.values()}
+
         demanda: dict[tuple[str, int], int] = {}  # (carona_id, trecho) -> qtd
         etapas_resolvidas = []
         datas = set()
@@ -336,6 +358,7 @@ class Estado:
             etapas_resolvidas.append({
                 "carona_id": cid,
                 "motorista": carona["motorista"],
+                "motorista_endereco": enderecos.get(carona["motorista"]),
                 "origem": carona["rota"][idx_o],
                 "destino": carona["rota"][idx_d],
                 "idx_origem": idx_o,
@@ -676,6 +699,8 @@ class Estado:
         data = _validar_data(_exigir_texto(data, "data", 10))
         with self.trava_global:
             itens = list(self.caronas.values())
+            enderecos = {nome: registro.get("endereco")
+                         for nome, registro in self.usuarios.items()}
         resultado = []
         for carona in itens:
             with self.travas_caronas[carona["id"]]:
@@ -684,6 +709,9 @@ class Estado:
                 resultado.append({
                     "id": carona["id"],
                     "motorista": carona["motorista"],
+                    # endereço do motorista no ledger: o passageiro precisa
+                    # dele para montar o compromisso de pagamento (P3)
+                    "motorista_endereco": enderecos.get(carona["motorista"]),
                     "rota": list(carona["rota"]),
                     "data": carona["data"],
                     "hora": carona["hora"],

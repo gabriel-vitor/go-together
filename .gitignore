@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 dados/
+carteiras/
+frontend/node_modules/
+frontend/dist/

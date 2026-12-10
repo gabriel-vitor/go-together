@@ -1,5 +1,9 @@
 # Tutorial de Execução — VAIJUNTO (Consórcio de Caronas)
 
+> **Problema 3:** este tutorial cobre a camada de reservas (Problema 2).
+> A execução da rede blockchain, do frontend e dos novos testes está no
+> [README](../README.md) — que também explica os conceitos de segurança.
+
 Guia passo a passo para executar o consórcio completo do **Problema 2**:
 as três empresas (`vaijunto`, `expresso`, `rotasul`), os clientes motorista
 e passageiro, o teste automatizado com injeção de falhas e o simulador de

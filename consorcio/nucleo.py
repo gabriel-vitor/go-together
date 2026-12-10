@@ -64,6 +64,10 @@ class Consorcio:
         self.trava = threading.RLock()
         self.pendencias_cancel: list[tuple[str, str]] = []  # (empresa, tx)
         self._primeiro_vencimento: dict[str, float] = {}  # tx -> epoch
+        # Problema 3: cliente do nó do ledger desta empresa (injetado pelo
+        # servidor quando VAIJUNTO_NO_LEDGER está configurado). Com ledger
+        # ativo, toda reserva exige o compromisso de pagamento assinado.
+        self.ledger = None
         self._recuperar()
         threading.Thread(target=self._varredor, daemon=True).start()
 
@@ -126,12 +130,19 @@ class Consorcio:
     # ------------------------------------------------------------------
     # COORDENADOR: reserva distribuída (2PC)
     # ------------------------------------------------------------------
-    def reservar_itinerario(self, usuario: str, etapas) -> dict:
+    def reservar_itinerario(self, usuario: str, etapas, itinerario=None,
+                            compromisso=None) -> dict:
         if not isinstance(etapas, list) or not (1 <= len(etapas) <= 4):
             raise ErroNegocio("etapas deve ser uma lista de 1 a 4 itens")
         for p in etapas:
             if not isinstance(p, dict) or not isinstance(p.get("carona_id"), str):
                 raise ErroNegocio("cada etapa deve ser um objeto com carona_id")
+
+        # Problema 3: com o ledger ativo, reserva exige o COMPROMISSO de
+        # pagamento assinado pelo passageiro. As checagens baratas vêm antes
+        # do 2PC (falhar aqui não gasta PREPARE em ninguém).
+        if self.ledger is not None:
+            self._exigir_compromisso_valido(usuario, itinerario, compromisso)
 
         # Contiguidade do itinerário completo (checada aqui porque cada
         # participante só enxerga as etapas das SUAS caronas).
@@ -188,6 +199,28 @@ class Consorcio:
             self._decidir_abort(tx, participantes, "etapas em datas diferentes")
             raise ErroNegocio("todas as etapas do itinerário devem ser na mesma data")
 
+        # Remonta o itinerário resolvido (ordem da viagem, ids globais) ANTES
+        # da decisão: é contra esses dados AUTORITATIVOS — devolvidos pelos
+        # donos das caronas no PREPARE — que o compromisso é conferido.
+        etapas_finais: list[tuple[int, dict]] = []
+        for empresa in participantes:
+            posicoes = [pos for pos, _ in por_empresa[empresa]]
+            for pos, resolvida in zip(posicoes, resolvidas_por_empresa[empresa]):
+                etapa = dict(resolvida)
+                etapa["carona_id"] = f"{empresa}:{etapa['carona_id']}"
+                etapa["empresa"] = empresa
+                etapa["motorista"] = f"{etapa['motorista']}@{empresa}"
+                etapas_finais.append((pos, etapa))
+        etapas_finais.sort(key=lambda par: par[0])
+        etapas_ordenadas = [e for _, e in etapas_finais]
+
+        if self.ledger is not None:
+            try:
+                self._conferir_compromisso(compromisso, etapas_ordenadas)
+            except ErroNegocio as exc:
+                self._decidir_abort(tx, participantes, str(exc))
+                raise
+
         # ---- Decisão: COMMIT gravado no WAL antes de qualquer envio ----
         self.wal.registrar({"tipo": "decisao", "tx": tx, "resultado": "efetivada"})
         with self.trava:
@@ -219,21 +252,10 @@ class Consorcio:
 
         # Registro do itinerário para o passageiro (lado coordenador), com as
         # etapas na ordem original da viagem e ids globais.
-        etapas_finais: list[tuple[int, dict]] = []
-        for empresa in participantes:
-            posicoes = [pos for pos, _ in por_empresa[empresa]]
-            for pos, resolvida in zip(posicoes, resolvidas_por_empresa[empresa]):
-                etapa = dict(resolvida)
-                etapa["carona_id"] = f"{empresa}:{etapa['carona_id']}"
-                etapa["empresa"] = empresa
-                etapa["motorista"] = f"{etapa['motorista']}@{empresa}"
-                etapas_finais.append((pos, etapa))
-        etapas_finais.sort(key=lambda par: par[0])
-        etapas_ordenadas = [e for _, e in etapas_finais]
-
         registro = {
             "id": tx,
             "tx": tx,
+            "itinerario": itinerario,
             "participantes": participantes,
             "passageiro": usuario,
             "status": "confirmada",
@@ -243,6 +265,21 @@ class Consorcio:
             "preco_total": round(sum(e["preco"] for e in etapas_ordenadas), 2),
         }
         self.estado.registrar_itinerario(registro)
+
+        # ---- Problema 3: o pagamento acompanha a reserva ----
+        # O compromisso (escrow) assinado pelo passageiro vai ao ledger; a
+        # reserva só é entregue com o pagamento CONFIRMADO em bloco. Se o
+        # ledger recusar (ex.: o saldo foi gasto em outra reserva paralela —
+        # o gasto duplo), a reserva recém-criada é desfeita por compensação:
+        # assentos e dinheiro nunca ficam inconsistentes entre si.
+        if self.ledger is not None:
+            situacao = self.ledger.submeter(compromisso) or {}
+            if situacao.get("estado") == "pendente":
+                situacao = self.ledger.esperar_desfecho(compromisso["id"])
+            if situacao.get("estado") != "confirmada":
+                self._compensar(tx, participantes)
+                motivo = situacao.get("motivo") or "nó do ledger indisponível"
+                raise ErroNegocio(f"pagamento recusado pelo ledger: {motivo}")
         return registro
 
     def _preparar_em(self, empresa: str, tx: str, corpo: dict) -> dict:
@@ -299,6 +336,62 @@ class Consorcio:
             concluida = not self.transacoes[tx]["pendentes"]
         if concluida:
             self.wal.registrar({"tipo": "concluida", "tx": tx})
+
+    # ------------------------------------------------------------------
+    # Problema 3: conferência do compromisso de pagamento
+    # ------------------------------------------------------------------
+    def _exigir_compromisso_valido(self, usuario, itinerario, compromisso):
+        """Checagens que não dependem do PREPARE: estrutura, assinatura,
+        autoria e saldo. O coordenador NÃO monta nem assina nada em nome do
+        passageiro — só confere o que veio assinado do cliente."""
+        from ledger import transacao as transacao_ledger
+        if not isinstance(itinerario, str) or not itinerario:
+            raise ErroNegocio("reserva sem identificador de itinerário (ledger ativo)")
+        if not isinstance(compromisso, dict) or not transacao_ledger.bem_formada(compromisso):
+            raise ErroNegocio("compromisso de pagamento ausente, malformado "
+                              "ou com assinatura inválida")
+        if compromisso.get("tipo") != "compromisso":
+            raise ErroNegocio("a transação de pagamento não é um compromisso")
+        endereco = self.estado.endereco_de(usuario)
+        if not endereco or compromisso["autor"] != endereco:
+            raise ErroNegocio("o compromisso não está assinado pela carteira "
+                              "do passageiro autenticado")
+        if compromisso["dados"].get("itinerario") != itinerario:
+            raise ErroNegocio("o compromisso aponta para outro itinerário")
+        conta = self.ledger.conta(endereco)
+        if conta is None:
+            raise ErroNegocio("nó do ledger indisponível; tente novamente")
+        total = sum(t.get("valor", 0)
+                    for t in compromisso["dados"].get("trechos", [])
+                    if isinstance(t, dict))
+        if conta["saldo"] < total:
+            raise ErroNegocio("saldo insuficiente no ledger para este itinerário")
+
+    def _conferir_compromisso(self, compromisso, etapas_ordenadas) -> None:
+        """Confere o compromisso contra os dados devolvidos pelos DONOS das
+        caronas no PREPARE (autoritativos): carona, motorista, preço e data.
+        O cliente monta o compromisso com o que viu na busca; se qualquer
+        valor estiver defasado ou forjado, a reserva aborta antes do COMMIT."""
+        from comum.tempo import epoch_viagem
+        dados = compromisso["dados"]
+        trechos = dados.get("trechos")
+        if not isinstance(trechos, list) or len(trechos) != len(etapas_ordenadas):
+            raise ErroNegocio("compromisso com número de trechos diferente do itinerário")
+        esperado = epoch_viagem(etapas_ordenadas[0]["data"],
+                                etapas_ordenadas[0]["hora"])
+        if dados.get("data_viagem") != esperado:
+            raise ErroNegocio("data da viagem no compromisso não confere com a carona")
+        for t, e in zip(trechos, etapas_ordenadas):
+            if not isinstance(t, dict) or t.get("carona") != e["carona_id"]:
+                raise ErroNegocio("trecho do compromisso aponta para outra carona")
+            if not e.get("motorista_endereco"):
+                raise ErroNegocio(f"o motorista {e['motorista']} não possui "
+                                  "carteira no ledger")
+            if t.get("motorista") != e["motorista_endereco"]:
+                raise ErroNegocio("endereço do motorista no compromisso não confere")
+            if t.get("valor") != round(e["preco"] * 100):
+                raise ErroNegocio("valor de trecho no compromisso não confere "
+                                  "com o preço da carona")
 
     def _compensar(self, tx: str, participantes: list[str]) -> None:
         """Desfaz uma transação JÁ decidida como commit (janela rara em que

@@ -42,10 +42,14 @@ OPERACOES_PUBLICAS = {"registrar", "login", "ping"}
 
 
 class Servidor:
-    def __init__(self, host: str, porta: int, caminho_dados: str):
+    def __init__(self, host: str, porta: int, caminho_dados: str,
+                 empresa: str = "vaijunto"):
         self.host = host
         self.porta = porta
+        self.empresa = empresa
         self.estado = Estado(caminho_dados)
+        self.ledger = None  # ClienteNo do nó do ledger (Problema 3)
+        self.sessoes_web: dict[str, str] = {}  # token -> usuário (frontend)
 
     # ------------------------------------------------------------------
     # Laço principal
@@ -125,11 +129,19 @@ class Servidor:
         usuario = sessao["usuario"]
 
         if op == "ping":
-            return {"pong": True}
+            return {"pong": True, "empresa": self.empresa}
 
         if op == "registrar":
-            estado.registrar_usuario(msg.get("usuario"), msg.get("senha"))
-            return {"mensagem": "usuário registrado com sucesso"}
+            endereco = msg.get("endereco")
+            estado.registrar_usuario(msg.get("usuario"), msg.get("senha"), endereco)
+            aviso = None
+            # Problema 3: a moeda nasce no cadastro — o nó validador desta
+            # empresa emite o crédito inicial para o endereço do novo usuário.
+            if self.ledger is not None and endereco:
+                if self.ledger.emitir(endereco) is None:
+                    aviso = ("nó do ledger indisponível; os créditos serão "
+                             "emitidos na primeira consulta de saldo")
+            return {"mensagem": "usuário registrado com sucesso", "aviso": aviso}
 
         if op == "login":
             sessao["usuario"] = estado.autenticar(msg.get("usuario"), msg.get("senha"))
@@ -163,11 +175,75 @@ class Servidor:
         if op == "reservar":
             # Reserva via 2PC: o servidor desta empresa coordena a transação
             # sobre as empresas donas das caronas (inclusive ele próprio).
-            return self.consorcio.reservar_itinerario(usuario, msg.get("etapas"))
+            # Problema 3: acompanhada do compromisso de pagamento assinado.
+            return self.consorcio.reservar_itinerario(
+                usuario, msg.get("etapas"),
+                itinerario=msg.get("itinerario"),
+                compromisso=msg.get("compromisso"))
         if op == "minhas_reservas":
             return estado.minhas_reservas(usuario)
         if op == "cancelar_reserva":
             return self.consorcio.cancelar_itinerario(usuario, msg.get("reserva_id"))
+
+        # ----- operações do ledger (Problema 3) -----
+        # O servidor da empresa é só um RELAY para o nó: as transações chegam
+        # ASSINADAS do cliente (a chave privada nunca passa por aqui) e as
+        # consultas devolvem o que o nó deriva da cadeia.
+        if op.startswith("ledger_"):
+            if self.ledger is None:
+                raise ErroNegocio("ledger não configurado nesta empresa")
+
+        if op == "ledger_conta":
+            endereco = estado.endereco_de(usuario)
+            if not endereco:
+                raise ErroNegocio("usuário sem carteira (registre-se novamente "
+                                  "pelo cliente para gerar uma)")
+            conta = self.ledger.conta(endereco)
+            if conta is None:
+                raise ErroNegocio("nó do ledger indisponível")
+            if not conta.get("emitido"):
+                # Autocura: emissão perdida (nó fora do ar no registro)
+                # é reapresentada aqui — as regras garantem 1x por endereço.
+                self.ledger.emitir(endereco)
+                conta = self.ledger.conta(endereco) or conta
+            return conta
+
+        if op == "ledger_tx":
+            situacao = self.ledger.submeter(msg.get("tx"))
+            if situacao is None:
+                raise ErroNegocio("nó do ledger indisponível")
+            return situacao
+
+        if op == "ledger_situacao":
+            situacao = self.ledger.situacao(msg.get("tx_id"))
+            if situacao is None:
+                raise ErroNegocio("nó do ledger indisponível")
+            return situacao
+
+        if op == "ledger_escrow":
+            escrow = self.ledger.escrow(msg.get("itinerario"))
+            if escrow is None:
+                raise ErroNegocio("itinerário sem compromisso no ledger")
+            return escrow
+
+        if op == "ledger_meus_escrows":
+            endereco = estado.endereco_de(usuario)
+            if not endereco:
+                raise ErroNegocio("usuário sem carteira")
+            completo = self.ledger.estado_completo()
+            if completo is None:
+                raise ErroNegocio("nó do ledger indisponível")
+            meus = []
+            for itin, escrow in completo.get("escrows", {}).items():
+                papel = None
+                if escrow.get("passageiro") == endereco:
+                    papel = "passageiro"
+                elif any(t.get("motorista") == endereco
+                         for t in escrow.get("trechos", [])):
+                    papel = "motorista"
+                if papel:
+                    meus.append({"itinerario": itin, "papel": papel, **escrow})
+            return sorted(meus, key=lambda e: e["data_viagem"])
 
         raise ErroNegocio(f"operação desconhecida: '{op}'")
 
@@ -182,7 +258,7 @@ def principal() -> None:
     caminho_wal = os.environ.get(
         "VAIJUNTO_WAL", os.path.join("dados", f"wal-{empresa}.jsonl"))
 
-    servidor = Servidor(host, porta, caminho)
+    servidor = Servidor(host, porta, caminho, empresa=empresa)
 
     # Camada do consórcio (Problema 2): coordenação 2PC + API REST entre
     # servidores. Sobe em thread própria; a queda de um PAR nunca afeta o
@@ -192,7 +268,17 @@ def principal() -> None:
 
     servidor.consorcio = Consorcio(
         empresa, servidor.estado, mapa_de_pares_do_ambiente(), caminho_wal)
-    api = criar_api(servidor.consorcio)
+
+    # Camada do ledger (Problema 3): esta empresa fala apenas com o SEU nó.
+    url_no = os.environ.get("VAIJUNTO_NO_LEDGER", "").strip()
+    if url_no:
+        from ledger.cliente_no import ClienteNo
+        servidor.ledger = ClienteNo(url_no)
+        servidor.consorcio.ledger = servidor.ledger
+        print(f"[servidor] ledger ativo: nó em {url_no}")
+    else:
+        print("[servidor] ledger DESATIVADO (defina VAIJUNTO_NO_LEDGER)")
+    api = criar_api(servidor.consorcio, servidor=servidor)
     # uvicorn fora do thread principal não instala handlers de sinal; os
     # handlers síncronos da API rodam no threadpool do próprio uvicorn.
     import uvicorn

@@ -1,20 +1,25 @@
-# Orquestração do consórcio VAIJUNTO (Problema 2).
+# Orquestração do consórcio VAIJUNTO (Problema 3).
 #
-# Três empresas, cada uma em seu contêiner isolado, com armazenamento
-# próprio (volumes separados) e API REST entre si:
-#   vaijunto  TCP 5000 / REST 8000
-#   expresso  TCP 5001 / REST 8001
-#   rotasul   TCP 5002 / REST 8002
+# Cada empresa = DOIS contêineres:
+#   * servidor de empresa (TCP p/ clientes + REST do consórcio — Problema 2)
+#   * nó do ledger (blockchain permissionada — Problema 3)
 #
-# Na MESMA máquina, os servidores se enxergam pelo DNS interno do Compose
-# (PARES aponta para os nomes dos serviços). Em MÁQUINAS DISTINTAS
-# (laboratório), cada máquina sobe UMA empresa e PARES aponta para os IPs
-# dos hosts das outras, usando as portas publicadas, por exemplo:
-#   EMPRESA=expresso PARES="vaijunto=http://10.0.0.41:8000,rotasul=http://10.0.0.43:8002" \
-#     docker compose up expresso
+#   vaijunto  TCP 5000 / REST 8000 / nó 9000
+#   expresso  TCP 5001 / REST 8001 / nó 9001
+#   rotasul   TCP 5002 / REST 8002 / nó 9002
+#   auditor   frontend React em http://localhost:3000
 #
-# Para simular a queda de um servidor: docker compose stop expresso
-# (e depois docker compose start expresso para observar a recuperação).
+# Na MESMA máquina, tudo se resolve pelo DNS interno do Compose. Em MÁQUINAS
+# DISTINTAS (laboratório), cada máquina sobe a(s) sua(s) empresa(s) e as
+# variáveis PARES_*/NO_* apontam para os IPs dos outros hosts, por exemplo:
+#   PARES_EXPRESSO="vaijunto=http://10.0.0.41:8000" \
+#   LEDGER_EXPRESSO_PARES="vaijunto=http://10.0.0.41:9000" \
+#     docker compose up expresso no-expresso
+#
+# Para simular a queda de um servidor/nó: docker compose stop rotasul no-rotasul
+# Para adulterar o histórico de um nó (arguição): pare o nó e rode
+#   python -m ledger.adulterar dados/no-rotasul/blocos.jsonl --bloco 1
+# e suba o nó de novo: ele detecta, põe em quarentena e ressincroniza.
 
 x-base: &base
   build: .
@@ -23,6 +28,38 @@ x-base: &base
     VAIJUNTO_LEASE: "${VAIJUNTO_LEASE:-30}"
 
 services:
+  # ------------------------- nós do ledger ---------------------------
+  no-vaijunto:
+    <<: *base
+    command: python -m ledger.servidor_no
+    ports: ["9000:9000"]
+    volumes: ["./dados/no-vaijunto:/app/dados"]
+    environment:
+      EMPRESA: vaijunto
+      DADOS_LEDGER: /app/dados
+      PARES_LEDGER: "${LEDGER_VAIJUNTO_PARES:-expresso=http://no-expresso:9000,rotasul=http://no-rotasul:9000}"
+
+  no-expresso:
+    <<: *base
+    command: python -m ledger.servidor_no
+    ports: ["9001:9000"]
+    volumes: ["./dados/no-expresso:/app/dados"]
+    environment:
+      EMPRESA: expresso
+      DADOS_LEDGER: /app/dados
+      PARES_LEDGER: "${LEDGER_EXPRESSO_PARES:-vaijunto=http://no-vaijunto:9000,rotasul=http://no-rotasul:9000}"
+
+  no-rotasul:
+    <<: *base
+    command: python -m ledger.servidor_no
+    ports: ["9002:9000"]
+    volumes: ["./dados/no-rotasul:/app/dados"]
+    environment:
+      EMPRESA: rotasul
+      DADOS_LEDGER: /app/dados
+      PARES_LEDGER: "${LEDGER_ROTASUL_PARES:-vaijunto=http://no-vaijunto:9000,expresso=http://no-expresso:9000}"
+
+  # --------------------- servidores das empresas ----------------------
   vaijunto:
     <<: *base
     ports: ["5000:5000", "8000:8000"]
@@ -31,6 +68,7 @@ services:
       <<: *base-env
       EMPRESA: vaijunto
       PARES: "${PARES_VAIJUNTO:-expresso=http://expresso:8000,rotasul=http://rotasul:8000}"
+      VAIJUNTO_NO_LEDGER: "${NO_VAIJUNTO:-http://no-vaijunto:9000}"
 
   expresso:
     <<: *base
@@ -40,6 +78,7 @@ services:
       <<: *base-env
       EMPRESA: expresso
       PARES: "${PARES_EXPRESSO:-vaijunto=http://vaijunto:8000,rotasul=http://rotasul:8000}"
+      VAIJUNTO_NO_LEDGER: "${NO_EXPRESSO:-http://no-expresso:9000}"
 
   rotasul:
     <<: *base
@@ -49,15 +88,33 @@ services:
       <<: *base-env
       EMPRESA: rotasul
       PARES: "${PARES_ROTASUL:-vaijunto=http://vaijunto:8000,expresso=http://expresso:8000}"
+      VAIJUNTO_NO_LEDGER: "${NO_ROTASUL:-http://no-rotasul:9000}"
 
-  # Clientes interativos: escolha a empresa via VAIJUNTO_HOST
-  # (ex.: docker compose run --rm -e VAIJUNTO_HOST=expresso passageiro)
+  # --------------------------- frontend -------------------------------
+  # Frontend React do sistema (Passageiro, Motorista e Auditor), em
+  # http://localhost:3000. As operações de usuário passam pelo servidor da
+  # empresa escolhida (portas 8000-8002); a aba Auditor conecta DIRETO nos
+  # nós (9000-9002) e recalcula os hashes no navegador — auditoria não
+  # depende do servidor de empresa nenhuma. A carteira (chave privada) de
+  # cada usuário vive no localStorage do navegador.
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports: ["3000:80"]
+
+  # ---------------------------- clientes ------------------------------
+  # Escolha a empresa via VAIJUNTO_HOST
+  # (ex.: docker compose run --rm -e VAIJUNTO_HOST=expresso passageiro).
+  # As CARTEIRAS (chaves privadas) ficam no volume ./carteiras da máquina
+  # do cliente — nunca nos servidores.
   motorista:
     build: .
     command: python -m cliente.motorista
+    volumes: ["./carteiras:/app/carteiras"]
     environment:
       VAIJUNTO_HOST: ${VAIJUNTO_HOST:-vaijunto}
       VAIJUNTO_PORTA: "5000"
+      VAIJUNTO_CARTEIRAS: /app/carteiras
     stdin_open: true
     tty: true
     profiles: ["clientes"]
@@ -65,9 +122,11 @@ services:
   passageiro:
     build: .
     command: python -m cliente.passageiro
+    volumes: ["./carteiras:/app/carteiras"]
     environment:
       VAIJUNTO_HOST: ${VAIJUNTO_HOST:-vaijunto}
       VAIJUNTO_PORTA: "5000"
+      VAIJUNTO_CARTEIRAS: /app/carteiras
     stdin_open: true
     tty: true
     profiles: ["clientes"]

@@ -13,9 +13,10 @@ COPY consorcio/ consorcio/
 COPY cliente/ cliente/
 COPY simulador/ simulador/
 COPY testes/ testes/
+COPY ledger/ ledger/
 
 # Logs sem buffer, para acompanhar o servidor em tempo real no docker logs.
 ENV PYTHONUNBUFFERED=1
 
-EXPOSE 5000 8000
+EXPOSE 5000 8000 9000
 CMD ["python", "-m", "servidor.servidor"]

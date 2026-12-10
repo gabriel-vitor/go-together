@@ -1,0 +1,22 @@
+{
+  "indice": 0,
+  "anterior": "0000000000000000000000000000000000000000000000000000000000000000",
+  "timestamp": 1796874070,
+  "proponente": "genese",
+  "transacoes": [],
+  "config": {
+    "validadores": {
+      "vaijunto": "e27983438b944920b2cbaa0ccef2a7215b8bfeb73591a6a79f513111649376c1",
+      "expresso": "3e07c34501c007c4f5a311fa4944b72d4abac4a6c3e133f9e3b3f816310abbd3",
+      "rotasul": "d3d7f4ff2f5f5d1067e996d444b5f06f4d119269bf9e6b8f601a881cce48c2bf"
+    },
+    "regras": {
+      "credito_inicial": 50000,
+      "prazo_cancelamento": 43200,
+      "retencao_tardia_pct": 30,
+      "quorum": 2
+    }
+  },
+  "assinaturas": {},
+  "hash": "0f435f4641154fb19e2ef8fc3e0b3a9a1397162da73d116645152d20c8dc4315"
+}

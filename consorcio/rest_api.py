@@ -66,9 +66,38 @@ class _MiddlewareLamport:
         await self.app(scope, receive, enviar)
 
 
-def criar_api(consorcio) -> FastAPI:
+def criar_api(consorcio, servidor=None) -> FastAPI:
     app = FastAPI(title=f"consorcio-{consorcio.empresa}")
     app.add_middleware(_MiddlewareLamport, consorcio=consorcio)
+
+    # ------------------------------------------------------------------
+    # Problema 3: porta de entrada do FRONTEND web da empresa.
+    #
+    # O navegador fala o MESMO protocolo dos clientes de terminal (as mesmas
+    # operações, o mesmo despacho), apenas transportado por HTTP em vez de
+    # TCP puro. A sessão vira um token (o TCP usa a própria conexão como
+    # sessão). Nada de lógica nova aqui: este endpoint é um adaptador.
+    # ------------------------------------------------------------------
+    if servidor is not None:
+        import uuid as _uuid
+
+        from fastapi import Body
+        from fastapi.middleware.cors import CORSMiddleware
+
+        app.add_middleware(CORSMiddleware, allow_origins=["*"],
+                           allow_methods=["GET", "POST"], allow_headers=["*"])
+
+        @app.post("/cliente/op")
+        def cliente_op(mensagem: dict = Body(...)):
+            token = mensagem.pop("token", None)
+            sessao = {"usuario": servidor.sessoes_web.get(token)}
+            resposta = servidor._executar(mensagem, sessao)
+            if (mensagem.get("op") == "login"
+                    and resposta.get("status") == "ok"):
+                novo = _uuid.uuid4().hex
+                servidor.sessoes_web[novo] = resposta["dados"]["usuario"]
+                resposta["dados"]["token"] = novo
+            return resposta
 
     @app.exception_handler(ErroNegocio)
     def _erro_negocio(request: Request, exc: ErroNegocio):

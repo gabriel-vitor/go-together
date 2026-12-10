@@ -47,7 +47,12 @@ export default function App() {
           )}
         </header>
         {aba === "Auditor" && <Auditor />}
-        {aba === "Log" && <LogDidatico />}
+        {/* O Log fica SEMPRE montado (só escondido): ele observa a rede desde
+            que o site abre, então o que você fizer nas outras abas aparece
+            narrado quando voltar aqui. */}
+        <div style={{ display: aba === "Log" ? "block" : "none" }}>
+          <LogDidatico />
+        </div>
         {precisaLogin && <Acesso aoEntrar={setSessao} />}
         {sessao && aba === "Passageiro" && (
           <Passageiro key={sessao.token} sessao={sessao} />

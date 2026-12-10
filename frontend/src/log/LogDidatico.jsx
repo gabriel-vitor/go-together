@@ -266,15 +266,48 @@ export default function LogDidatico() {
     return () => { ativo = false; clearInterval(temporizador); };
   }, [nos, observando]);
 
+  async function narrarHistorico() {
+    const resumos = await Promise.all(
+      nos.map(async (u) => [u, await resumoDoNo(u)]));
+    const vivos = resumos.filter(([, s]) => s)
+      .sort((a, b) => b[1].altura - a[1].altura);
+    if (!vivos.length) {
+      avisar("nenhum nó alcançável para ler a cadeia", "erro");
+      return;
+    }
+    const corpo = await blocosDoNo(vivos[0][0]);
+    if (!corpo?.blocos?.length) return;
+    const blocos = corpo.blocos;
+    const contexto = { escrows: {},
+      validadores: blocos[0]?.config?.validadores || {},
+      regras: blocos[0]?.config?.regras || null };
+    registrar({ tom: "info",
+      titulo: "Narração do histórico (do gênese ao topo)",
+      texto: `Relendo os ${blocos.length} blocos existentes e narrando o que `
+        + "cada um fez. Os eventos abaixo desta marca são o PASSADO da "
+        + "cadeia, do mais antigo (embaixo) ao mais recente (em cima)." });
+    for (const b of blocos.slice(1)) {
+      registrar(narrarBloco(b));
+      for (const tx of b.transacoes || []) {
+        registrar(narrarTransacao(tx, b, contexto));
+      }
+    }
+  }
+
   return (
     <section>
       <p className="sub">
         O diário da rede, narrado em tempo real: blocos fechando, dinheiro
         entrando e saindo do escrow, nós caindo, voltando e sendo pegos em
         adulteração — cada evento com a explicação do que a blockchain fez e
-        por quê. Deixe esta aba aberta durante a demonstração.
+        por quê. A observação começa quando o site abre (mesmo com você em
+        outra aba); para contar o que aconteceu ANTES, use "Narrar o
+        histórico".
       </p>
       <div className="linha-nos">
+        <button onClick={narrarHistorico}>
+          📖 Narrar o histórico (do gênese ao topo)
+        </button>
         <button className="secundario" onClick={() => setObservando(!observando)}>
           {observando ? "⏸ Pausar narração" : "▶ Retomar narração"}
         </button>

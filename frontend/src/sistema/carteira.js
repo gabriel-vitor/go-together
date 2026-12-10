@@ -44,5 +44,11 @@ export async function montarTx(carteira, tipo, dados, nonce) {
 
 export const centavos = (valor) => Math.round(Number(valor) * 100);
 
-export const epochViagem = (data, hora) =>
-  Math.floor(new Date(`${data}T${hora}:00`).getTime() / 1000);
+// Data/hora da viagem lida SEMPRE como UTC (igual ao comum/tempo.py do
+// servidor): o mesmo "2026-12-20 08:00" vira o mesmo número em qualquer
+// máquina, seja qual for o fuso do navegador ou do contêiner.
+export function epochViagem(data, hora) {
+  const [ano, mes, dia] = data.split("-").map(Number);
+  const [hh, mm] = hora.split(":").map(Number);
+  return Math.floor(Date.UTC(ano, mes - 1, dia, hh, mm) / 1000);
+}

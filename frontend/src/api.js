@@ -44,5 +44,11 @@ export const vjc = (centavos) =>
 export const abreviar = (hex, n = 10) =>
   typeof hex === "string" && hex.length > n ? hex.slice(0, n) + "…" : hex;
 
+// Momentos REAIS (timestamps de blocos): exibidos no fuso local.
 export const quando = (epoch) =>
   new Date(Number(epoch) * 1000).toLocaleString("pt-BR");
+
+// Data/hora de VIAGEM: gravada como UTC no ledger, exibida como UTC —
+// o que se vê é exatamente o que o motorista publicou.
+export const quandoViagem = (epoch) =>
+  new Date(Number(epoch) * 1000).toLocaleString("pt-BR", { timeZone: "UTC" });

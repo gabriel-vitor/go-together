@@ -1,45 +1,75 @@
 import { useCallback, useEffect, useState } from "react";
 
-import { abreviar, vjc } from "../api.js";
+import {
+  BadgeEmpresa, BadgeStatus, Dinheiro, Endereco, Estrelas, EventoReputacao,
+  Girando, useToast, Vazio,
+} from "../ux.jsx";
 import { op, transacaoLedger } from "./api.js";
 import { centavos, epochViagem, montarTx } from "./carteira.js";
 
 function Carteira({ conta }) {
   if (!conta) return null;
   return (
-    <div className="cartao vivo">
-      <div className="titulo-cartao">Minha carteira</div>
-      <div>saldo <b>{vjc(conta.saldo)}</b></div>
-      <div className="mono">endereço {conta.endereco}</div>
-      {conta.reputacao?.length > 0 && (
-        <div>
-          <b>Reputação (pública e permanente):</b>
-          {conta.reputacao.map((e, i) => (
-            <div key={i}>[{e.categoria}]{e.nota ? ` nota ${e.nota}` : ""}
-              {e.comentario ? ` — ${e.comentario}` : ""} · {e.itinerario}</div>
-          ))}
+    <div className="carteira">
+      <div>
+        <div className="rotulo">Saldo na rede</div>
+        <div className="saldo">
+          {(conta.saldo / 100).toFixed(2)}<small>VJC</small>
         </div>
-      )}
+      </div>
+      <div style={{ flex: 1, minWidth: 240 }}>
+        <div className="rotulo">Minha carteira (chave pública)</div>
+        <Endereco hex={conta.endereco} n={20} />
+        {conta.reputacao?.length > 0 && (
+          <div style={{ marginTop: 8 }}>
+            <div className="rotulo">Reputação pública</div>
+            {conta.reputacao.map((e, i) => <EventoReputacao key={i} evento={e} />)}
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+function Etapas({ etapas }) {
+  return (
+    <ul className="etapas">
+      {etapas.map((e, i) => (
+        <li key={i} className="etapa">
+          <span className="hora">{e.hora}</span>
+          <span>
+            <span className="caminho">{e.origem} → {e.destino}</span>
+            {"  "}
+            {e.empresa ? <BadgeEmpresa nome={e.empresa} />
+              : e.carona_id?.includes(":")
+                ? <BadgeEmpresa nome={e.carona_id.split(":")[0]} /> : null}
+            <div className="detalhe">
+              {e.motorista} · R$ {Number(e.preco).toFixed(2)}
+              {"assentos_disponiveis" in e
+                && ` · ${e.assentos_disponiveis} assento(s) livre(s)`}
+            </div>
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
 export default function Passageiro({ sessao }) {
   const { url, token, carteira } = sessao;
+  const avisar = useToast();
   const [conta, setConta] = useState(null);
   const [origem, setOrigem] = useState("");
   const [destino, setDestino] = useState("");
   const [data, setData] = useState("");
   const [resultado, setResultado] = useState(null);
-  const [reservas, setReservas] = useState([]);
+  const [reservas, setReservas] = useState(null);
   const [escrows, setEscrows] = useState({});
-  const [mensagem, setMensagem] = useState("");
-  const [avaliando, setAvaliando] = useState(null); // {reserva, alvo, nota, texto, categoria}
+  const [ocupado, setOcupado] = useState("");
+  const [avaliando, setAvaliando] = useState(null);
 
   const atualizar = useCallback(async () => {
-    try {
-      setConta(await op(url, { op: "ledger_conta" }, token));
-    } catch { /* usuário pode estar sem carteira */ }
+    try { setConta(await op(url, { op: "ledger_conta" }, token)); } catch { /* sem carteira */ }
     try {
       const lista = await op(url, { op: "minhas_reservas" }, token);
       setReservas(lista);
@@ -53,28 +83,38 @@ export default function Passageiro({ sessao }) {
         }
       }
       setEscrows(mapa);
-    } catch (exc) { setMensagem(String(exc.message)); }
-  }, [url, token]);
+    } catch (exc) { avisar(String(exc.message), "erro"); }
+  }, [url, token, avisar]);
 
   useEffect(() => { atualizar(); }, [atualizar]);
 
   async function buscar() {
-    setMensagem("");
+    setOcupado("busca");
     try {
-      setResultado(await op(url, {
+      const r = await op(url, {
         op: "buscar_itinerarios", origem, destino, data,
-      }, token));
-    } catch (exc) { setMensagem(String(exc.message)); }
+      }, token);
+      setResultado(r);
+      if (r.empresas_indisponiveis?.length) {
+        avisar("resultado PARCIAL — sem resposta de: "
+          + r.empresas_indisponiveis.join(", "), "alerta");
+      }
+    } catch (exc) { avisar(String(exc.message), "erro"); }
+    setOcupado("");
   }
 
   async function reservar(itinerario) {
-    setMensagem("");
+    if (!carteira) {
+      avisar("reservar exige a carteira (o pagamento é assinado por você)", "erro");
+      return;
+    }
+    const semCarteira = itinerario.etapas.find((e) => !e.motorista_endereco);
+    if (semCarteira) {
+      avisar(`o motorista ${semCarteira.motorista} não tem carteira`, "erro");
+      return;
+    }
+    setOcupado("reserva");
     try {
-      if (!carteira) throw new Error("sem carteira neste navegador");
-      const semCarteira = itinerario.etapas.find((e) => !e.motorista_endereco);
-      if (semCarteira) {
-        throw new Error(`o motorista ${semCarteira.motorista} não tem carteira`);
-      }
       const id = `itin-${crypto.randomUUID().slice(0, 12)}`;
       const trechos = itinerario.etapas.map((e) => ({
         carona: e.carona_id, motorista: e.motorista_endereco,
@@ -93,34 +133,48 @@ export default function Passageiro({ sessao }) {
       const reserva = await op(url, {
         op: "reservar", etapas, itinerario: id, compromisso,
       }, token);
-      setMensagem(`Reserva ${reserva.id} CONFIRMADA — pagamento comprometido `
-        + `no ledger (${id}).`);
+      avisar(`Reserva ${reserva.id} confirmada — pagamento comprometido no ledger`, "ok");
       await atualizar();
-    } catch (exc) { setMensagem("Reserva recusada: " + String(exc.message)); }
+    } catch (exc) { avisar("Reserva recusada: " + String(exc.message), "erro"); }
+    setOcupado("");
   }
 
   async function concluir(reserva) {
-    setMensagem("");
+    setOcupado(reserva.id);
     const situacao = await transacaoLedger(url, token, carteira, "liberacao",
       { itinerario: reserva.itinerario });
-    setMensagem(situacao.estado === "confirmada"
-      ? "Viagem concluída: pagamento liberado a TODOS os motoristas na mesma transação."
-      : `Liberação ${situacao.estado}: ${situacao.motivo}`);
+    if (situacao.estado === "confirmada") {
+      avisar("Viagem concluída: pagamento liberado a TODOS os motoristas "
+        + "na mesma transação", "ok");
+    } else {
+      avisar(`Liberação ${situacao.estado}: ${situacao.motivo}`, "erro");
+    }
     await atualizar();
+    setOcupado("");
   }
 
   async function cancelar(reserva) {
-    setMensagem("");
-    const situacao = await transacaoLedger(url, token, carteira, "cancelamento",
-      { itinerario: reserva.itinerario });
-    if (situacao.estado !== "confirmada") {
-      setMensagem(`Ledger recusou o cancelamento: ${situacao.motivo}`);
-      return;
-    }
-    await op(url, { op: "cancelar_reserva", reserva_id: reserva.id }, token);
-    setMensagem("Reserva cancelada. A devolução seguiu a REGRA DA REDE "
-      + "(integral com antecedência; parcial e com registro público se tardia).");
-    await atualizar();
+    setOcupado(reserva.id);
+    try {
+      const situacao = await transacaoLedger(url, token, carteira,
+        "cancelamento", { itinerario: reserva.itinerario });
+      if (situacao.estado !== "confirmada") {
+        avisar(`Ledger recusou o cancelamento: ${situacao.motivo}`, "erro");
+        return;
+      }
+      await op(url, { op: "cancelar_reserva", reserva_id: reserva.id }, token);
+      const nova = await op(url, { op: "ledger_conta" }, token);
+      const tardio = (nova.reputacao || []).some(
+        (e) => e.itinerario === reserva.itinerario
+          && e.categoria === "cancelamento_tardio");
+      avisar(tardio
+        ? "Cancelamento TARDIO: a rede reteve 30% por trecho e o evento "
+          + "ficou registrado na sua reputação"
+        : "Reserva cancelada com devolução integral (dentro do prazo)",
+        tardio ? "alerta" : "ok");
+      await atualizar();
+    } catch (exc) { avisar(String(exc.message), "erro"); }
+    setOcupado("");
   }
 
   async function enviarReputacao() {
@@ -128,107 +182,140 @@ export default function Passageiro({ sessao }) {
     const dados = { itinerario: reserva.itinerario, alvo, categoria };
     if (categoria === "avaliacao") dados.nota = Number(nota);
     if (texto) dados.comentario = texto;
+    setOcupado("reputacao");
     const situacao = await transacaoLedger(url, token, carteira, "reputacao", dados);
-    setMensagem(situacao.estado === "confirmada"
-      ? "Registro de reputação gravado de forma pública e permanente."
-      : `Registro ${situacao.estado}: ${situacao.motivo}`);
-    setAvaliando(null);
+    if (situacao.estado === "confirmada") {
+      avisar("Registro gravado de forma pública e permanente — nenhuma "
+        + "empresa pode apagá-lo", "ok");
+      setAvaliando(null);
+    } else {
+      avisar(`Registro ${situacao.estado}: ${situacao.motivo}`, "erro");
+    }
     await atualizar();
+    setOcupado("");
   }
 
   return (
     <section>
       <Carteira conta={conta} />
-      {mensagem && <p className="destaque-msg">{mensagem}</p>}
 
       <h2>Buscar itinerários</h2>
-      <div className="formulario linha">
-        <input placeholder="origem" value={origem}
-          onChange={(e) => setOrigem(e.target.value)} />
-        <input placeholder="destino" value={destino}
-          onChange={(e) => setDestino(e.target.value)} />
-        <input placeholder="AAAA-MM-DD" value={data}
-          onChange={(e) => setData(e.target.value)} />
-        <button onClick={buscar}>Buscar</button>
+      <div className="formulario">
+        <div className="linha">
+          <label className="campo">Origem
+            <input value={origem} placeholder="Salvador"
+              onChange={(e) => setOrigem(e.target.value)} />
+          </label>
+          <label className="campo">Destino
+            <input value={destino} placeholder="Montes Claros"
+              onChange={(e) => setDestino(e.target.value)} />
+          </label>
+          <label className="campo">Data
+            <input value={data} placeholder="AAAA-MM-DD"
+              onKeyDown={(e) => e.key === "Enter" && buscar()}
+              onChange={(e) => setData(e.target.value)} />
+          </label>
+          <button onClick={buscar} disabled={ocupado === "busca"}>
+            {ocupado === "busca" ? <Girando /> : "Buscar"}
+          </button>
+        </div>
       </div>
       {resultado && (
-        <>
-          {resultado.empresas_indisponiveis?.length > 0 && (
-            <p className="alerta">resultado PARCIAL — sem resposta de: {
-              resultado.empresas_indisponiveis.join(", ")}</p>
-          )}
-          {resultado.itinerarios.length === 0 && <p>Nenhum itinerário.</p>}
-          {resultado.itinerarios.map((it, n) => (
+        resultado.itinerarios.length === 0
+          ? <Vazio>Nenhum itinerário para esses critérios.</Vazio>
+          : resultado.itinerarios.map((it, n) => (
             <div key={n} className="cartao">
               <div className="titulo-cartao">
-                R$ {it.preco_total.toFixed(2)} · {it.num_etapas} etapa(s)
-                <button onClick={() => reservar(it)}>
-                  Reservar e pagar
+                <span className="preco-total">
+                  R$ {it.preco_total.toFixed(2)}{" "}
+                  <small>· {it.num_etapas} etapa(s)</small>
+                </span>
+                <button onClick={() => reservar(it)}
+                  disabled={ocupado === "reserva"}>
+                  {ocupado === "reserva" ? <Girando /> : "Reservar e pagar"}
                 </button>
               </div>
-              {it.etapas.map((e, i) => (
-                <div key={i}>
-                  {e.origem} → {e.destino} · {e.data} {e.hora} · {e.motorista}
-                  · R$ {e.preco.toFixed(2)} · {e.assentos_disponiveis} assento(s)
-                  <span className="mono"> {e.carona_id}</span>
-                </div>
-              ))}
+              <Etapas etapas={it.etapas} />
             </div>
-          ))}
-        </>
+          ))
       )}
 
       <h2>Minhas reservas</h2>
-      <button onClick={atualizar} className="secundario">Atualizar</button>
-      {reservas.map((r) => {
+      {reservas === null && <Vazio><Girando /> carregando…</Vazio>}
+      {reservas?.length === 0 && (
+        <Vazio>Você ainda não tem reservas — busque um itinerário acima.</Vazio>
+      )}
+      {reservas?.map((r) => {
         const escrow = escrows[r.itinerario];
+        const aguardando = ocupado === r.id;
         return (
           <div key={r.id} className="cartao">
             <div className="titulo-cartao">
-              {r.data} · R$ {r.preco_total.toFixed(2)} · {r.status}
-              {escrow && <span> · pagamento: <b>{escrow.status}</b></span>}
-            </div>
-            {r.etapas.map((e, i) => (
-              <div key={i}>{e.origem} → {e.destino} · {e.hora} · {e.motorista}</div>
-            ))}
-            {r.itinerario && r.status === "confirmada"
-              && escrow?.status === "comprometido" && (
-                <div className="linha-nos">
-                  <button onClick={() => concluir(r)}>Concluir viagem (pagar motoristas)</button>
-                  <button className="perigo" onClick={() => cancelar(r)}>Cancelar</button>
-                </div>
-              )}
-            {r.itinerario && escrow?.status === "liberado" && (
-              <div className="linha-nos">
-                <button onClick={() => setAvaliando({
-                  reserva: r, categoria: "avaliacao",
-                  alvo: r.etapas[0].motorista_endereco, nota: 5, texto: "",
-                })}>Avaliar motorista</button>
-                <button className="secundario" onClick={() => setAvaliando({
-                  reserva: r, categoria: "denuncia",
-                  alvo: r.etapas[0].motorista_endereco, nota: 0, texto: "",
-                })}>Denunciar</button>
-              </div>
-            )}
-            {avaliando && avaliando.reserva.id === r.id && (
-              <div className="formulario linha">
-                <select value={avaliando.alvo}
-                  onChange={(e) => setAvaliando({ ...avaliando, alvo: e.target.value })}>
-                  {r.etapas.map((e, i) => (
-                    <option key={i} value={e.motorista_endereco}>
-                      {e.motorista} ({abreviar(e.motorista_endereco)})
-                    </option>
-                  ))}
-                </select>
-                {avaliando.categoria === "avaliacao" && (
-                  <input type="number" min="1" max="5" value={avaliando.nota}
-                    onChange={(e) => setAvaliando({ ...avaliando, nota: e.target.value })} />
+              <span>
+                {r.data} · <Dinheiro centavos={Math.round(r.preco_total * 100)} />
+                {"  "}<BadgeStatus valor={r.status} />
+                {escrow && <>{" "}<BadgeStatus valor={escrow.status} /></>}
+              </span>
+              <span style={{ display: "flex", gap: 8 }}>
+                {r.itinerario && r.status === "confirmada"
+                  && escrow?.status === "comprometido" && (
+                    <>
+                      <button onClick={() => concluir(r)} disabled={aguardando}>
+                        {aguardando ? <Girando /> : "Concluir viagem"}
+                      </button>
+                      <button className="perigo" onClick={() => cancelar(r)}
+                        disabled={aguardando}>Cancelar</button>
+                    </>
+                  )}
+                {r.itinerario && escrow?.status === "liberado" && (
+                  <>
+                    <button className="secundario" onClick={() => setAvaliando({
+                      reserva: r, categoria: "avaliacao",
+                      alvo: r.etapas[0].motorista_endereco, nota: 5, texto: "",
+                    })}>★ Avaliar</button>
+                    <button className="fantasma" onClick={() => setAvaliando({
+                      reserva: r, categoria: "denuncia",
+                      alvo: r.etapas[0].motorista_endereco, nota: 0, texto: "",
+                    })}>Denunciar</button>
+                  </>
                 )}
-                <input placeholder="comentário" value={avaliando.texto}
-                  onChange={(e) => setAvaliando({ ...avaliando, texto: e.target.value })} />
-                <button onClick={enviarReputacao}>Enviar</button>
-                <button className="secundario"
-                  onClick={() => setAvaliando(null)}>Fechar</button>
+              </span>
+            </div>
+            <Etapas etapas={r.etapas} />
+            {avaliando && avaliando.reserva.id === r.id && (
+              <div className="formulario" style={{ marginBottom: 0 }}>
+                <div className="linha">
+                  <label className="campo">
+                    {avaliando.categoria === "avaliacao"
+                      ? "Motorista a avaliar" : "Motorista a denunciar"}
+                    <select value={avaliando.alvo}
+                      onChange={(e) => setAvaliando({ ...avaliando, alvo: e.target.value })}>
+                      {r.etapas.map((e, i) => (
+                        <option key={i} value={e.motorista_endereco}>
+                          {e.motorista}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {avaliando.categoria === "avaliacao" && (
+                    <label className="campo">Nota
+                      <Estrelas valor={Number(avaliando.nota)}
+                        aoMudar={(n) => setAvaliando({ ...avaliando, nota: n })} />
+                    </label>
+                  )}
+                  <label className="campo" style={{ flex: 2 }}>Comentário
+                    <input value={avaliando.texto}
+                      placeholder={avaliando.categoria === "denuncia"
+                        ? "motivo da denúncia" : "opcional"}
+                      onChange={(e) => setAvaliando({ ...avaliando, texto: e.target.value })} />
+                  </label>
+                  <button onClick={enviarReputacao}
+                    disabled={ocupado === "reputacao"}>
+                    {ocupado === "reputacao" ? <Girando /> : "Enviar"}
+                  </button>
+                  <button className="fantasma"
+                    onClick={() => setAvaliando(null)}>Fechar</button>
+                </div>
               </div>
             )}
           </div>

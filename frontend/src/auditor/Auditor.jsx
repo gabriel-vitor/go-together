@@ -1,18 +1,22 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   abreviar, blocosDoNo, contaDoNo, estadoDoNo, nosPadrao, quando,
-  resumoDoNo, salvarNos, vjc,
+  quandoViagem, resumoDoNo, salvarNos,
 } from "../api.js";
+import {
+  BadgeStatus, corDaEmpresa, Dinheiro, Endereco, EventoReputacao, Girando,
+  useToast, Vazio,
+} from "../ux.jsx";
 import { verificarCadeia } from "../verificacao.js";
 
 const ROTULOS_TX = {
-  emissao: "Emissão de créditos",
-  transferencia: "Transferência",
-  compromisso: "Compromisso (escrow da reserva)",
-  liberacao: "Liberação aos motoristas",
-  cancelamento: "Cancelamento (regra da rede)",
-  reputacao: "Evento de reputação",
+  emissao: ["Emissão", "var(--ok)"],
+  transferencia: ["Transferência", "var(--destaque)"],
+  compromisso: ["Compromisso (escrow)", "var(--alerta)"],
+  liberacao: ["Liberação", "var(--ok)"],
+  cancelamento: ["Cancelamento", "var(--ruim)"],
+  reputacao: ["Reputação", "#b58cff"],
 };
 
 function PainelNos({ nos, setNos, situacoes }) {
@@ -26,7 +30,7 @@ function PainelNos({ nos, setNos, situacoes }) {
       <div className="linha-nos">
         <input value={texto} onChange={(e) => setTexto(e.target.value)}
           spellCheck={false} />
-        <button onClick={() => {
+        <button className="secundario" onClick={() => {
           const lista = texto.split(",").map((s) => s.trim()).filter(Boolean);
           setNos(lista);
           salvarNos(lista);
@@ -38,25 +42,30 @@ function PainelNos({ nos, setNos, situacoes }) {
           return (
             <div key={url} className={"cartao " + (s ? "vivo" : "morto")}>
               <div className="titulo-cartao">
-                {s ? s.empresa : "fora do ar"}
+                <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className={"ponto-pulso" + (s ? "" : " ruim")}
+                    style={s ? { background: corDaEmpresa(s.empresa) } : {}} />
+                  {s ? s.empresa : "fora do ar"}
+                </span>
                 <span className="url">{url}</span>
               </div>
               {s ? (
                 <>
-                  <div>altura <b>{s.altura}</b> · pendentes <b>{s.pendentes}</b></div>
-                  <div className="mono">topo {abreviar(s.topo, 16)}</div>
+                  <div>altura <b>{s.altura}</b> · {s.pendentes} pendente(s)
+                    no mempool</div>
+                  <div className="mono">topo {abreviar(s.topo, 18)}</div>
                   {s.aviso_adulteracao && (
-                    <div className="alerta">⚠ ADULTERAÇÃO DETECTADA NA SUBIDA:
-                      histórico local rejeitado e posto em quarentena</div>
+                    <div className="alerta">⚠ adulteração detectada na
+                      subida: histórico local rejeitado e em quarentena</div>
                   )}
                 </>
-              ) : <div>sem resposta</div>}
+              ) : <div className="mono">sem resposta (timeout)</div>}
             </div>
           );
         })}
       </div>
       <p className={topos.size === 1 && vivos > 0 ? "consenso-ok" : "consenso-nao"}>
-        {vivos === 0 ? "nenhum nó alcançável"
+        {vivos === 0 ? "✖ nenhum nó alcançável"
           : topos.size === 1
             ? `✔ consenso: os ${vivos} nó(s) vivos apontam para o MESMO topo de cadeia`
             : "✖ nós vivos com topos divergentes (sincronização em andamento)"}
@@ -66,23 +75,35 @@ function PainelNos({ nos, setNos, situacoes }) {
 }
 
 function Transacao({ tx }) {
+  const [rotulo, cor] = ROTULOS_TX[tx.tipo] || [tx.tipo, "var(--fraco)"];
   const d = tx.dados || {};
-  let detalhe = "";
-  if (tx.tipo === "emissao") detalhe = `${vjc(d.valor)} para ${abreviar(d.destino)}`;
-  if (tx.tipo === "transferencia") detalhe = `${vjc(d.valor)} para ${abreviar(d.destino)}`;
-  if (tx.tipo === "compromisso") {
-    detalhe = `${d.itinerario}: ${vjc((d.trechos || [])
-      .reduce((s, t) => s + (t.valor || 0), 0))} em ${d.trechos?.length} trecho(s), viagem ${quando(d.data_viagem)}`;
+  let detalhe = null;
+  if (tx.tipo === "emissao" || tx.tipo === "transferencia") {
+    detalhe = <span><Dinheiro centavos={d.valor} /> para{" "}
+      <Endereco hex={d.destino} /></span>;
   }
-  if (tx.tipo === "liberacao" || tx.tipo === "cancelamento") detalhe = d.itinerario;
+  if (tx.tipo === "compromisso") {
+    const total = (d.trechos || []).reduce((s, t) => s + (t.valor || 0), 0);
+    detalhe = <span><span className="mono">{d.itinerario}</span>:{" "}
+      <Dinheiro centavos={total} /> em {d.trechos?.length} trecho(s),
+      viagem {quandoViagem(d.data_viagem)}</span>;
+  }
+  if (tx.tipo === "liberacao" || tx.tipo === "cancelamento") {
+    detalhe = <span className="mono">{d.itinerario}</span>;
+  }
   if (tx.tipo === "reputacao") {
-    detalhe = `${d.categoria}${d.nota ? ` (nota ${d.nota})` : ""} sobre ${abreviar(d.alvo)} em ${d.itinerario}`;
+    detalhe = <span>{d.categoria}{d.nota ? ` (nota ${d.nota})` : ""} sobre{" "}
+      <Endereco hex={d.alvo} /> em <span className="mono">{d.itinerario}</span></span>;
   }
   return (
     <div className="tx">
-      <span className="tipo-tx">{ROTULOS_TX[tx.tipo] || tx.tipo}</span>
+      <span className="tipo-tx"
+        style={{ color: cor, background: "color-mix(in srgb, " + cor + " 14%, transparent)" }}>
+        {rotulo}
+      </span>
       <span>{detalhe}</span>
-      <span className="mono">autor {abreviar(tx.autor)} · nonce {tx.nonce} · {abreviar(tx.id)}</span>
+      <span className="mono">autor <Endereco hex={tx.autor} /> · nonce {tx.nonce}
+        {" "}· tx {abreviar(tx.id, 10)}</span>
     </div>
   );
 }
@@ -92,32 +113,40 @@ function Blocos({ nos, situacoes }) {
   const [origem, setOrigem] = useState("");
   const [blocos, setBlocos] = useState([]);
   const [laudos, setLaudos] = useState(null);
+  const [ocupado, setOcupado] = useState("");
   const alvo = origem || vivos[0] || "";
 
   async function carregar() {
+    setOcupado("carrega");
     setLaudos(null);
     const corpo = await blocosDoNo(alvo);
     setBlocos((corpo && corpo.blocos) || []);
+    setOcupado("");
   }
   async function verificar() {
+    setOcupado("verifica");
     setLaudos(await verificarCadeia(blocos));
+    setOcupado("");
   }
   const problemas = (laudos || []).filter((l) => !l.ok);
 
   return (
     <section>
-      <h2>Blocos (cadeia completa)</h2>
+      <h2>Cadeia de blocos</h2>
       <div className="linha-nos">
         <select value={alvo} onChange={(e) => setOrigem(e.target.value)}>
           {vivos.map((u) => (
             <option key={u} value={u}>
-              {situacoes[u].empresa} — {u}
+              nó {situacoes[u].empresa} — {u}
             </option>
           ))}
         </select>
-        <button onClick={carregar} disabled={!alvo}>Carregar cadeia</button>
-        <button onClick={verificar} disabled={!blocos.length}>
-          Verificar NO NAVEGADOR (hashes + elos + quórum)
+        <button onClick={carregar} disabled={!alvo || ocupado === "carrega"}>
+          {ocupado === "carrega" ? <Girando /> : "Carregar cadeia"}
+        </button>
+        <button className="secundario" onClick={verificar}
+          disabled={!blocos.length || ocupado === "verifica"}>
+          {ocupado === "verifica" ? <Girando /> : "Verificar no navegador"}
         </button>
       </div>
       {laudos && (
@@ -125,27 +154,44 @@ function Blocos({ nos, situacoes }) {
           {problemas.length
             ? `✖ adulteração detectada em ${problemas.length} bloco(s): `
               + problemas.map((l) => `#${l.indice} (${l.problemas.join("; ")})`).join(" · ")
-            : `✔ ${laudos.length} blocos íntegros: hashes recalculados aqui no navegador conferem, elos fechados, quórum presente`}
+            : `✔ ${laudos.length} blocos íntegros — hashes recalculados AQUI
+               no navegador conferem, elos fechados, quórum presente`}
         </p>
       )}
-      {[...blocos].reverse().map((b) => {
-        const laudo = laudos && laudos.find((l) => l.indice === b.indice);
-        return (
-          <div key={b.indice}
-            className={"bloco " + (laudo ? (laudo.ok ? "ok" : "ruim") : "")}>
-            <div className="cabecalho-bloco">
-              <b>bloco #{b.indice}</b>
-              {b.indice === 0 ? " — GÊNESE (validadores + regras do consórcio)"
-                : ` — proposto por ${b.proponente}`}
-              <span> · {quando(b.timestamp)} · assinaturas: {
-                Object.keys(b.assinaturas || {}).join(", ") || "—"}</span>
+      {!blocos.length && (
+        <Vazio>Carregue a cadeia de um nó para inspecionar os blocos e as
+          transações — e verifique a integridade sem confiar em ninguém.</Vazio>
+      )}
+      <div className="cadeia-blocos">
+        {[...blocos].reverse().map((b, posicao) => {
+          const laudo = laudos && laudos.find((l) => l.indice === b.indice);
+          return (
+            <div key={b.indice}>
+              {posicao > 0 && <div className="elo" style={{ textAlign: "center" }}>⛓ hash anterior ⛓</div>}
+              <div className={"bloco " + (laudo ? (laudo.ok ? "ok" : "ruim") : "")}>
+                <div className="cabecalho-bloco">
+                  <b>bloco #{b.indice}</b>
+                  {b.indice === 0
+                    ? <span className="badge neutro">GÊNESE — validadores + regras</span>
+                    : <span>proposto por <b style={{ color: corDaEmpresa(b.proponente) }}>
+                        {b.proponente}</b></span>}
+                  <span>{quando(b.timestamp)}</span>
+                  {b.indice > 0 && (
+                    <span>assinaturas: {Object.keys(b.assinaturas || {}).map((e) => (
+                      <b key={e} style={{ color: corDaEmpresa(e), marginRight: 6 }}>{e}</b>
+                    ))}</span>
+                  )}
+                  {laudo && (laudo.ok
+                    ? <span className="badge ok">íntegro</span>
+                    : <span className="badge ruim">adulterado</span>)}
+                </div>
+                <div className="mono">hash {b.hash}</div>
+                {(b.transacoes || []).map((tx) => <Transacao key={tx.id} tx={tx} />)}
+              </div>
             </div>
-            <div className="mono">hash {b.hash}</div>
-            <div className="mono">anterior {b.anterior}</div>
-            {(b.transacoes || []).map((tx) => <Transacao key={tx.id} tx={tx} />)}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </section>
   );
 }
@@ -156,10 +202,13 @@ function Estado({ nos, situacoes }) {
   const [origem, setOrigem] = useState(null);
   const [busca, setBusca] = useState("");
   const [conta, setConta] = useState(null);
+  const avisar = useToast();
 
   async function carregar(url) {
     setOrigem(url);
-    setEstado(await estadoDoNo(url));
+    const e = await estadoDoNo(url);
+    setEstado(e);
+    if (!e) avisar("nó não respondeu", "erro");
   }
   async function procurar() {
     if (origem && busca.trim()) {
@@ -168,10 +217,14 @@ function Estado({ nos, situacoes }) {
   }
   return (
     <section>
-      <h2>Estado derivado (saldos, escrows e reputação)</h2>
+      <h2>Estado derivado da cadeia</h2>
+      <p className="sub">Saldos, escrows e reputação não são armazenados em
+        lugar nenhum: todo nó os deriva reaplicando as transações. Leia de
+        nós diferentes e compare.</p>
       <div className="linha-nos">
         {vivos.map((u) => (
-          <button key={u} onClick={() => carregar(u)}>
+          <button key={u} onClick={() => carregar(u)}
+            className={origem === u ? "" : "secundario"}>
             ler do nó {situacoes[u].empresa}
           </button>
         ))}
@@ -183,57 +236,67 @@ function Estado({ nos, situacoes }) {
             <thead><tr><th>endereço</th><th>saldo</th></tr></thead>
             <tbody>
               {Object.entries(estado.saldos).map(([e, s]) => (
-                <tr key={e}><td className="mono">{e}</td><td>{vjc(s)}</td></tr>
+                <tr key={e}>
+                  <td><Endereco hex={e} n={20} /></td>
+                  <td><Dinheiro centavos={s} /></td>
+                </tr>
               ))}
             </tbody>
           </table>
           <h3>Escrows (pagamentos de itinerários)</h3>
-          <table>
-            <thead><tr><th>itinerário</th><th>status</th><th>total</th>
-              <th>viagem</th><th>passageiro</th><th>trechos</th></tr></thead>
-            <tbody>
-              {Object.entries(estado.escrows).map(([itin, e]) => (
-                <tr key={itin}>
-                  <td className="mono">{itin}</td>
-                  <td><b>{e.status}</b></td>
-                  <td>{vjc(e.total)}</td>
-                  <td>{quando(e.data_viagem)}</td>
-                  <td className="mono">{abreviar(e.passageiro)}</td>
-                  <td>{e.trechos.map((t) => (
-                    <div key={t.carona} className="mono">
-                      {t.carona}: {vjc(t.valor)} → {abreviar(t.motorista)}
-                    </div>
-                  ))}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {Object.keys(estado.escrows).length === 0
+            ? <Vazio>Nenhum itinerário pago ainda.</Vazio>
+            : (
+              <table>
+                <thead><tr><th>itinerário</th><th>status</th><th>total</th>
+                  <th>viagem</th><th>passageiro</th><th>trechos</th></tr></thead>
+                <tbody>
+                  {Object.entries(estado.escrows).map(([itin, e]) => (
+                    <tr key={itin}>
+                      <td className="mono">{itin}</td>
+                      <td><BadgeStatus valor={e.status} /></td>
+                      <td><Dinheiro centavos={e.total} /></td>
+                      <td>{quandoViagem(e.data_viagem)}</td>
+                      <td><Endereco hex={e.passageiro} /></td>
+                      <td>{e.trechos.map((t) => (
+                        <div key={t.carona} className="mono">
+                          {t.carona}: <Dinheiro centavos={t.valor} /> →{" "}
+                          <Endereco hex={t.motorista} />
+                        </div>
+                      ))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           <h3>Reputação (pública e permanente)</h3>
-          <table>
-            <thead><tr><th>usuário</th><th>eventos</th></tr></thead>
-            <tbody>
-              {Object.entries(estado.reputacao).map(([e, eventos]) => (
-                <tr key={e}>
-                  <td className="mono">{abreviar(e, 16)}</td>
-                  <td>{eventos.map((ev, i) => (
-                    <div key={i}>
-                      [{ev.categoria}]{ev.nota ? ` nota ${ev.nota}` : ""}
-                      {ev.comentario ? ` — ${ev.comentario}` : ""} · {ev.itinerario}
-                    </div>
-                  ))}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {Object.keys(estado.reputacao).length === 0
+            ? <Vazio>Nenhum evento de reputação ainda.</Vazio>
+            : (
+              <table>
+                <thead><tr><th>usuário</th><th>eventos</th></tr></thead>
+                <tbody>
+                  {Object.entries(estado.reputacao).map(([e, eventos]) => (
+                    <tr key={e}>
+                      <td><Endereco hex={e} n={14} /></td>
+                      <td>{eventos.map((ev, i) => (
+                        <EventoReputacao key={i} evento={ev} />
+                      ))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           <h3>Consultar um endereço</h3>
           <div className="linha-nos">
             <input placeholder="endereço (64 hex)" value={busca}
               onChange={(e) => setBusca(e.target.value)} spellCheck={false} />
-            <button onClick={procurar}>Consultar</button>
+            <button className="secundario" onClick={procurar}>Consultar</button>
           </div>
           {conta && (
-            <p>saldo {vjc(conta.saldo)} · {conta.reputacao.length} evento(s)
-              de reputação · emissão de cadastro: {conta.emitido ? "sim" : "não"}</p>
+            <p>saldo <Dinheiro centavos={conta.saldo} /> ·{" "}
+              {conta.reputacao.length} evento(s) de reputação · emissão de
+              cadastro: {conta.emitido ? "sim" : "não"}</p>
           )}
         </>
       )}

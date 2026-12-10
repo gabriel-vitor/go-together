@@ -4,6 +4,7 @@ import Auditor from "./auditor/Auditor.jsx";
 import Acesso from "./sistema/Acesso.jsx";
 import Motorista from "./sistema/Motorista.jsx";
 import Passageiro from "./sistema/Passageiro.jsx";
+import { corDaEmpresa, ProvedorToast } from "./ux.jsx";
 
 const ABAS = ["Passageiro", "Motorista", "Auditor"];
 
@@ -13,33 +14,45 @@ export default function App() {
 
   const precisaLogin = aba !== "Auditor" && !sessao;
   return (
-    <main>
-      <header className="topo">
-        <h1>VAIJUNTO — Consórcio de Caronas</h1>
-        <nav className="abas">
-          {ABAS.map((nome) => (
-            <button key={nome}
-              className={aba === nome ? "aba ativa" : "aba"}
-              onClick={() => setAba(nome)}>{nome}</button>
-          ))}
-        </nav>
-        {sessao && (
-          <div className="sessao">
-            <span>{sessao.usuario}@{sessao.empresa}</span>
-            <button className="secundario" onClick={() => setSessao(null)}>
-              Sair
-            </button>
+    <ProvedorToast>
+      <main>
+        <header className="topo">
+          <div className="marca">
+            <div className="logotipo">VJ</div>
+            <div>
+              <h1>VAIJUNTO</h1>
+              <small>consórcio de caronas · ledger distribuído</small>
+            </div>
           </div>
+          <nav className="abas">
+            {ABAS.map((nome) => (
+              <button key={nome}
+                className={aba === nome ? "aba ativa" : "aba"}
+                onClick={() => setAba(nome)}>{nome}</button>
+            ))}
+          </nav>
+          {sessao && (
+            <div className="sessao">
+              <span className="chip-usuario">
+                <span className="ponto"
+                  style={{ background: corDaEmpresa(sessao.empresa) }} />
+                {sessao.usuario}@{sessao.empresa}
+              </span>
+              <button className="secundario" onClick={() => setSessao(null)}>
+                Sair
+              </button>
+            </div>
+          )}
+        </header>
+        {aba === "Auditor" && <Auditor />}
+        {precisaLogin && <Acesso aoEntrar={setSessao} />}
+        {sessao && aba === "Passageiro" && (
+          <Passageiro key={sessao.token} sessao={sessao} />
         )}
-      </header>
-      {aba === "Auditor" && <Auditor />}
-      {precisaLogin && <Acesso aoEntrar={setSessao} />}
-      {sessao && aba === "Passageiro" && (
-        <Passageiro key={sessao.token} sessao={sessao} />
-      )}
-      {sessao && aba === "Motorista" && (
-        <Motorista key={sessao.token} sessao={sessao} />
-      )}
-    </main>
+        {sessao && aba === "Motorista" && (
+          <Motorista key={sessao.token} sessao={sessao} />
+        )}
+      </main>
+    </ProvedorToast>
   );
 }
